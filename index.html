@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ape Movement VR</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101820;font-family:system-ui;color:white}
+#hud{position:fixed;left:14px;top:12px;z-index:5;background:#07131dcc;padding:12px 14px;border:1px solid #ffffff35;border-radius:12px;max-width:330px}
+#hud b{font-size:18px}#hud p{margin:5px 0;font-size:13px;line-height:1.35;color:#d9e5ed}
+button{background:#55d6a4;color:#06251a;border:0;border-radius:10px;padding:11px 16px;font-weight:800;font-size:15px}
+#status{font-size:12px;color:#a9f5d4;margin-top:7px}
+#cross{position:fixed;left:50%;top:50%;width:5px;height:5px;background:#fff;border-radius:50%;opacity:.5;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="hud"><b>APE MOVEMENT VR</b><p>Put on your headset and press Enter VR. Push your hands against the ground or behind you to move, like a monkey. Your uploaded GLB is your player.</p><button id="enter">Enter VR</button><div id="status">Loading player model…</div><p>Desktop test: WASD to move, mouse to look.</p></div><div id="cross"></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import {GLTFLoader} from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
+
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x9ed9ed);
+scene.fog=new THREE.Fog(0x9ed9ed,18,65);
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.05,150);
+camera.position.set(0,1.65,4);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x536477,2));
+const sun=new THREE.DirectionalLight(0xffffff,2.2);sun.position.set(-5,10,5);sun.castShadow=true;scene.add(sun);
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(100,100),new THREE.MeshStandardMaterial({color:0x477c4e,roughness:1}));
+floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+const grid=new THREE.GridHelper(100,100,0x315f3b,0x5b895a);grid.position.y=.006;scene.add(grid);
+// A few chunky trees make a simple outdoor test arena.
+for(let i=0;i<18;i++){const a=i/18*Math.PI*2,r=8+(i%3)*2,x=Math.cos(a)*r,z=Math.sin(a)*r;
+ const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.22,.32,2,7),new THREE.MeshStandardMaterial({color:0x68452b}));trunk.position.set(x,1,z);trunk.castShadow=true;scene.add(trunk);
+ const crown=new THREE.Mesh(new THREE.IcosahedronGeometry(1.25,1),new THREE.MeshStandardMaterial({color:0x287a45}));crown.position.set(x,2.6,z);crown.castShadow=true;scene.add(crown);}
+const player=new THREE.Group();scene.add(player);
+let model=null;
+const status=document.querySelector('#status');
+new GLTFLoader().load('./lethal_ape_player.glb',g=>{
+ model=g.scene;model.updateMatrixWorld(true);
+ const box=new THREE.Box3().setFromObject(model), size=box.getSize(new THREE.Vector3()), center=box.getCenter(new THREE.Vector3());
+ model.position.sub(center);
+ const maxDim=Math.max(size.x,size.y,size.z);
+ model.scale.setScalar(1.55/Math.max(maxDim,.001));
+ model.position.y=.775;
+ player.add(model);
+ // Face forward toward -Z; model can be rotated in code if the supplied asset faces another direction.
+ status.textContent='Player loaded! Enter VR to play.';
+},e=>{status.textContent='Could not load GLB. Keep the GLB beside index.html.';console.error(e)});
+const handMat=new THREE.MeshStandardMaterial({color:0xffc18b,roughness:.65});
+const handMeshes=[];
+for(let i=0;i<2;i++){let m=new THREE.Mesh(new THREE.SphereGeometry(.105,16,12),handMat);m.castShadow=true;scene.add(m);handMeshes.push(m);}
+const handPrev=[new THREE.Vector3(),new THREE.Vector3()],handValid=[false,false];
+const velocity=new THREE.Vector3();let last=performance.now();
+let yaw=0, desktopLook=false, keys={};
+function controllerWorldPosition(src,out){
+ if(!src)return false;
+ const frame=renderer.xr.getFrame(); const ref=renderer.xr.getReferenceSpace();
+ if(!frame||!ref||!src.gripSpace)return false;
+ const pose=frame.getPose(src.gripSpace,ref);if(!pose)return false;
+ out.set(pose.transform.position.x,pose.transform.position.y,pose.transform.position.z);return true;
+}
+function tick(){
+ const now=performance.now(),dt=Math.min((now-last)/1000,.04);last=now;
+ const session=renderer.xr.getSession();
+ if(session){
+   const sources=[...session.inputSources].filter(s=>s.handedness==='left'||s.handedness==='right');
+   for(let i=0;i<2;i++){
+     const side=i===0?'left':'right',src=sources.find(s=>s.handedness===side);
+     const p=new THREE.Vector3();
+     if(controllerWorldPosition(src,p)){
+       handMeshes[i].visible=true;handMeshes[i].position.copy(p);
+       if(handValid[i]){
+         const d=p.clone().sub(handPrev[i]).divideScalar(Math.max(dt,.001));
+         // A downward/forward hand stroke pushes the body in the opposite direction.
+         const push=new THREE.Vector3(-d.x,0,-d.z);
+         if(p.y<1.35 && d.y<-.25){velocity.addScaledVector(push,.12);}
+         if(p.y<1.05 && push.length()>.4) velocity.addScaledVector(push,.035);
+       }
+       handPrev[i].copy(p);handValid[i]=true;
+     }else{handMeshes[i].visible=false;handValid[i]=false;}
+   }
+ }else{
+   const forward=new THREE.Vector3(Math.sin(yaw),0,-Math.cos(yaw));
+   const right=new THREE.Vector3(Math.cos(yaw),0,Math.sin(yaw));
+   if(keys.KeyW)velocity.addScaledVector(forward,18*dt);
+   if(keys.KeyS)velocity.addScaledVector(forward,-18*dt);
+   if(keys.KeyA)velocity.addScaledVector(right,-18*dt);
+   if(keys.KeyD)velocity.addScaledVector(right,18*dt);
+   camera.position.x=player.position.x;camera.position.z=player.position.z+4;
+   camera.position.y=1.65;
+ }
+ velocity.y=0;player.position.addScaledVector(velocity,dt);
+ velocity.multiplyScalar(Math.pow(.12,dt));
+ // Keep the player on the ground and orient the avatar along travel direction.
+ if(velocity.lengthSq()>.08){const target=Math.atan2(velocity.x,velocity.z);player.rotation.y=THREE.MathUtils.lerp(player.rotation.y,target,.12);}
+ renderer.render(scene,camera);
+}
+renderer.setAnimationLoop(tick);
+document.querySelector('#enter').addEventListener('click',async()=>{
+ if(!navigator.xr){status.textContent='WebXR is not available in this browser. Open this page in Quest Browser over HTTPS.';return;}
+ try{const ok=await navigator.xr.isSessionSupported('immersive-vr');if(!ok){status.textContent='This browser does not support immersive VR.';return;}
+ const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor','hand-tracking']});
+ await renderer.xr.setSession(s);document.querySelector('#hud').style.display='none';s.addEventListener('end',()=>document.querySelector('#hud').style.display='block');
+ }catch(e){status.textContent='VR could not start: '+e.message;}
+});
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='ArrowLeft')yaw+=.08;if(e.code==='ArrowRight')yaw-=.08});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script></body></html>
